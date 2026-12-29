@@ -219,8 +219,8 @@ def generate_answer(question, retrieved_chunks, client):
 
     # Only pages retrieved by the RAG system may be cited
     allowed_pages_text = ", ".join(
-        str(page) for page in sorted(allowed_pages)
-    )
+    f"[Page {page}]" for page in sorted(allowed_pages)
+   )
 
     prompt = f"""
 You are DocuMind AI, a friendly and accurate research-paper assistant.
@@ -236,14 +236,18 @@ Instructions:
 4. Avoid awkward phrases, unnecessary repetition, and overly formal wording.
 5. Use only information supported by the supplied document excerpts.
 
-6. Cite evidence ONLY using this exact format:
+6. Cite evidence ONLY using individual page citations
+   in this exact format:
    [Page N]
 
-7. The ONLY allowed page numbers are:
+   Example: [Page 2] [Page 3]
+
+7. The ONLY allowed citations are:
    {allowed_pages_text}
 
-8. Never cite a page number outside the allowed page numbers above.
-   Do not use page numbers from your general knowledge or memory.
+8. Never combine multiple page numbers into a
+   single citation such as [Page 2, 3].
+   Never cite pages outside the allowed list.
 
 9. Every factual claim about the research paper must have
    a citation that directly supports that claim.
@@ -356,7 +360,7 @@ if uploaded_file is not None:
                     chunks,
                     search_index,
                     embedding_model,
-                    top_k=5,
+                    top_k=8,
                 )
             if not results:
                 st.warning("No relevant passages were found.")
@@ -365,43 +369,81 @@ if uploaded_file is not None:
                     with st.spinner("Generating an answer with Gemini..."):
                         answer = generate_answer(question, results, client)
 
-                    st.subheader("Answer")
-                    st.markdown(answer)
-                    
-                    # Validate citations
-                    cited_pages = set()
-
-                    citation_matches = re.findall(
-                        r"\[\s*Pages?\s+([^\]]+)\]",
-                        answer,
-                        flags=re.IGNORECASE,
-                    )
-
-                    for match in citation_matches:
-                        for page in re.findall(r"\d+", match):
-                            cited_pages.add(int(page))
 
                     retrieved_pages = {
                         int(result["page"]) for result in results
                     }
 
-                    if cited_pages:
+                    fallback_answer = (
+                        "The retrieved excerpts do not contain enough "
+                        "information to answer this question."
+                    )
+
+                    max_retries = 2
+                    is_valid = False
+                    cited_pages = set()
+
+                    for attempt in range(max_retries + 1):
+
+                        citation_matches = re.findall(
+                            r"\[\s*Pages?\b[^\]]*\]",
+                            answer,
+                            flags=re.IGNORECASE,
+                        )
+
+                        cited_pages = set()
+                        invalid_format = False
+
+                        for citation in citation_matches:
+                            exact_match = re.fullmatch(
+                                r"\[Page ([1-9]\d*)\]",
+                                citation,
+                            )
+
+                            if exact_match:
+                                cited_pages.add(
+                                    int(exact_match.group(1))
+                                )
+                            else:
+                                invalid_format = True
+
                         unsupported_pages = cited_pages - retrieved_pages
 
-                        if unsupported_pages:
-                            st.warning(
-                                "Cited pages not found in retrieved sources: "
-                                + ", ".join(
-                                    map(str, sorted(unsupported_pages))
-                                )
+                        if answer.strip() == fallback_answer:
+                            is_valid = True
+                            break
+
+                        if (
+                            cited_pages
+                            and not invalid_format
+                            and not unsupported_pages
+                        ):
+                            is_valid = True
+                            break
+
+                        if attempt < max_retries:
+                            answer = generate_answer(
+                                question, results, client
                             )
-                        else:
+
+                    st.subheader("Answer")
+
+                    if is_valid:
+                        st.markdown(answer)
+
+                        if cited_pages:
                             st.success(
-                                "All cited pages appear in retrieved sources."
+                                "All cited pages are retrieved sources."
                             )
                     else:
                         st.warning(
-                            "No page citations detected in the answer."
+                            "Unable to generate an answer with "
+                            "valid citations."
+                        )
+
+                        st.info(
+                            "Please try asking the question "
+                            "in a different way."
                         )
 
                     st.subheader("Retrieved sources")
