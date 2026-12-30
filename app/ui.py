@@ -80,6 +80,44 @@ def build_search_index(chunks, embedding_model):
     index.add(embeddings)
 
     return index
+def is_reference_chunk(text):
+    """Detect bibliography and reference-list chunks."""
+
+    author_patterns = re.findall(
+        r"\b[A-Z][A-Za-z'’.-]+,\s*(?:[A-Z]\.\s*)+",
+        text,
+    )
+
+    year_patterns = re.findall(
+        r"\((?:19|20)\d{2}\b[^)]*\)",
+        text,
+    )
+
+    lower_text = text.lower()
+
+    journal_keywords = [
+        "ieee journal",
+        "expert systems with applications",
+        "medical image analysis",
+        "interspeech",
+        "international conference",
+        "journal of",
+        "transactions on",
+        "proceedings of",
+    ]
+
+    journal_count = sum(
+        keyword in lower_text
+        for keyword in journal_keywords
+    )
+
+    if len(author_patterns) >= 2 and len(year_patterns) >= 2:
+        return True
+
+    if len(author_patterns) >= 2 and journal_count >= 2:
+        return True
+
+    return False
 
 def retrieve_chunks(question, chunks, index, embedding_model, top_k=5):
     if not chunks:
@@ -120,12 +158,25 @@ def retrieve_chunks(question, chunks, index, embedding_model, top_k=5):
             continue
 
         result = chunks[int(position)].copy()
+
+        # Ignore bibliography/reference-list chunks.
+        if is_reference_chunk(result["text"]):
+            print(
+                f"SKIPPED REFERENCE CHUNK | "
+                f"Page: {result['page']} | "
+                f"Score: {float(score):.4f}"
+            )
+            print(result["text"][:300])
+            print("-" * 40)
+            continue
+
         text = result["text"].lower()
         raw_score = float(score)
 
         # Skip chunks containing multiple metadata signals.
         metadata_count = sum(
-            marker in text for marker in reference_markers
+            marker in text
+            for marker in reference_markers
         )
 
         if metadata_count >= 2:
@@ -134,7 +185,10 @@ def retrieve_chunks(question, chunks, index, embedding_model, top_k=5):
         # Apply a penalty instead of rejecting every metadata match.
         penalty = (
             0.12
-            if any(term in text for term in metadata_terms)
+            if any(
+                term in text
+                for term in metadata_terms
+            )
             else 0.0
         )
 
